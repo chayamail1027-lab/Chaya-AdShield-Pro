@@ -1,0 +1,161 @@
+const CATS = ['banner','popup','video','social','google','tracking','cookies','youtube'];
+
+const DEFAULT_SETTINGS = {
+  masterEnabled: true,
+  categories: Object.fromEntries(CATS.map(c => [c, true])),
+  chayaAI: true,
+  language: 'auto'
+};
+
+let settings = structuredClone(DEFAULT_SETTINGS);
+
+function applyI18n() {
+  // Header
+  document.getElementById('brandSub').textContent = t('appSub');
+  document.getElementById('masterLabel').textContent = t('masterLabel');
+  // Stats
+  document.getElementById('lblToday').textContent = t('statsToday');
+  document.getElementById('lblTotal').textContent = t('statsTotal');
+  // Sections
+  document.getElementById('lblSection').textContent = t('sectionTitle');
+  document.getElementById('lblAiSection').textContent = t('aiSection');
+  document.getElementById('aiDesc').textContent = t('aiDesc');
+  document.getElementById('lblLangSection').textContent = t('langSection');
+  // AI toggle labels
+  document.getElementById('aiToggleLabel').textContent = t('aiEnabled');
+  document.getElementById('aiToggleDesc').textContent = t('aiEnabledDesc');
+  // Language buttons
+  document.getElementById('lang-auto-label').textContent = t('langAuto');
+  document.getElementById('lang-en-label').textContent = t('langEn');
+  document.getElementById('lang-ja-label').textContent = t('langJa');
+  // Status
+  updateStatusUI();
+  // data-i18n
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const val = t(el.dataset.i18n);
+    if (val) el.textContent = val;
+  });
+}
+
+function applyPopupTheme() {
+  // Always use system theme (no override since that feature is hidden)
+  document.documentElement.removeAttribute('data-theme');
+}
+
+function applySettings() {
+  document.getElementById('masterToggle').checked = settings.masterEnabled;
+  document.body.classList.toggle('master-off', !settings.masterEnabled);
+
+  CATS.forEach(cat => {
+    const tog = document.getElementById(`tog-${cat}`);
+    const row = document.querySelector(`[data-cat="${cat}"]`);
+    const enabled = settings.categories[cat];
+    if (tog) tog.checked = enabled;
+    if (row) row.classList.toggle('active', enabled);
+  });
+
+  // Chaya AI toggle
+  const aiTog = document.getElementById('togChayaAI');
+  if (aiTog) aiTog.checked = settings.chayaAI;
+  document.getElementById('aiRow')?.classList.toggle('active', settings.chayaAI);
+
+  // Language buttons
+  document.querySelectorAll('.lang-btn').forEach(b => b.classList.remove('selected'));
+  const activeLang = document.getElementById(`lang-${settings.language || 'auto'}`);
+  if (activeLang) activeLang.classList.add('selected');
+
+  updateStatusUI();
+}
+
+function updateStatusUI() {
+  const dot = document.getElementById('statusDot');
+  const txt = document.getElementById('statusText');
+  if (settings.masterEnabled) {
+    dot?.classList.remove('off');
+    if (txt) txt.textContent = t('statusOn');
+  } else {
+    dot?.classList.add('off');
+    if (txt) txt.textContent = t('statusOff');
+  }
+
+  // AI status
+  const aiStatus = document.getElementById('aiStatusText');
+  if (aiStatus) {
+    aiStatus.textContent = (settings.masterEnabled && settings.chayaAI) ? t('aiStatus') : t('aiStatusOff');
+  }
+}
+
+function updateStats(stats) {
+  document.getElementById('blockedToday').textContent = (stats.today || 0).toLocaleString();
+  document.getElementById('blockedTotal').textContent = (stats.total || 0).toLocaleString();
+}
+
+async function saveSettings() {
+  await chrome.storage.local.set({ settings });
+  chrome.runtime.sendMessage({ type: 'UPDATE_RULES', settings });
+}
+
+// Master toggle
+document.getElementById('masterToggle').addEventListener('change', async e => {
+  settings.masterEnabled = e.target.checked;
+  document.body.classList.toggle('master-off', !settings.masterEnabled);
+  updateStatusUI();
+  await saveSettings();
+});
+
+// Category toggles
+CATS.forEach(cat => {
+  const tog = document.getElementById(`tog-${cat}`);
+  const row = document.querySelector(`[data-cat="${cat}"]`);
+  if (tog) {
+    tog.addEventListener('change', async e => {
+      settings.categories[cat] = e.target.checked;
+      if (row) row.classList.toggle('active', e.target.checked);
+      await saveSettings();
+    });
+  }
+  if (row) {
+    row.addEventListener('click', () => { if (tog) tog.click(); });
+  }
+});
+
+// Chaya AI toggle
+document.getElementById('togChayaAI')?.addEventListener('change', async e => {
+  settings.chayaAI = e.target.checked;
+  document.getElementById('aiRow')?.classList.toggle('active', e.target.checked);
+  updateStatusUI();
+  await saveSettings();
+});
+document.getElementById('aiRow')?.addEventListener('click', () => {
+  document.getElementById('togChayaAI')?.click();
+});
+
+// Language buttons
+window.setLanguage = async function(lang) {
+  settings.language = lang;
+  _storedLang = lang;
+  document.querySelectorAll('.lang-btn').forEach(b => b.classList.remove('selected'));
+  document.getElementById(`lang-${lang}`)?.classList.add('selected');
+  applyI18n();
+  await saveSettings();
+};
+
+// Init
+async function init() {
+  const data = await chrome.storage.local.get(['settings', 'stats']);
+  if (data.settings) settings = { ...DEFAULT_SETTINGS, ...data.settings };
+  if (!settings.categories) settings.categories = DEFAULT_SETTINGS.categories;
+  CATS.forEach(c => { if (settings.categories[c] === undefined) settings.categories[c] = true; });
+  if (settings.chayaAI === undefined) settings.chayaAI = true;
+  if (settings.language === undefined) settings.language = 'auto';
+
+  // Set language before applying i18n
+  _storedLang = settings.language;
+
+  applyPopupTheme();
+  applyI18n();
+  applySettings();
+  updateStats(data.stats || {});
+}
+
+init();

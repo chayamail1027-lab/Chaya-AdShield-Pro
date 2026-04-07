@@ -1,0 +1,328 @@
+const DEFAULT_SETTINGS = {
+  masterEnabled: true,
+  categories: {
+    banner: true, popup: true, video: true,
+    social: true, google: true, tracking: true,
+    cookies: true, youtube: true
+  },
+  chayaAI: true,
+  language: 'auto'
+};
+
+const NETWORK_RULES = {
+  banner: [
+    { id: 101, urlFilter: "*doubleclick.net/gampad*" },
+    { id: 102, urlFilter: "*googlesyndication.com/pagead*" },
+    { id: 103, urlFilter: "*media.net/dmedianet*" },
+    { id: 104, urlFilter: "*adnxs.com/ut/v3*" },
+    { id: 105, urlFilter: "*serving-sys.com*" },
+  ],
+  popup: [
+    { id: 201, urlFilter: "*popcash.net*" },
+    { id: 202, urlFilter: "*popads.net*" },
+    { id: 203, urlFilter: "*propellerads.com*" },
+    { id: 204, urlFilter: "*exoclick.com*" },
+  ],
+  video: [
+    { id: 301, urlFilter: "*imasdk.googleapis.com/js/sdkloader*" },
+    { id: 302, urlFilter: "*ads.youtube.com*" },
+    { id: 303, urlFilter: "*s0.2mdn.net*" },
+    { id: 304, urlFilter: "*innovid.com*" },
+  ],
+  social: [
+    { id: 401, urlFilter: "*connect.facebook.net/en_US/fbevents*" },
+    { id: 402, urlFilter: "*ads-twitter.com*" },
+    { id: 403, urlFilter: "*ads.linkedin.com*" },
+    { id: 404, urlFilter: "*sc-static.net/scevent*" },
+  ],
+  google: [
+    { id: 501, urlFilter: "*googleadservices.com/pagead*" },
+    { id: 502, urlFilter: "*ads.google.com/aclk*" },
+    { id: 503, urlFilter: "*doubleclick.net/activity*" },
+    { id: 504, urlFilter: "*adservice.google.*" },
+  ],
+  tracking: [
+    { id: 601, urlFilter: "*google-analytics.com/analytics.js*" },
+    { id: 602, urlFilter: "*google-analytics.com/collect*" },
+    { id: 603, urlFilter: "*googletagmanager.com/gtm.js*" },
+    { id: 604, urlFilter: "*hotjar.com/c/hotjar*" },
+    { id: 605, urlFilter: "*fullstory.com/s/fs.js*" },
+    { id: 606, urlFilter: "*mixpanel.com/lib*" },
+    { id: 607, urlFilter: "*cdn.segment.com/analytics.js*" },
+    { id: 608, urlFilter: "*mouseflow.com*" },
+  ],
+  cookies: [
+    { id: 701, urlFilter: "*cookie-script.com*" },
+    { id: 702, urlFilter: "*cookiebot.com*" },
+    { id: 703, urlFilter: "*onetrust.com*" },
+    { id: 704, urlFilter: "*trustarc.com*" },
+    { id: 705, urlFilter: "*quantcast.mgr.consensu.org*" },
+    { id: 706, urlFilter: "*consentmanager.net*" },
+  ],
+  youtube: [
+    { id: 801, urlFilter: "*youtube.com/pagead*" },
+    { id: 802, urlFilter: "*youtube.com/api/stats/ads*" },
+    { id: 803, urlFilter: "*doubleclick.net*", initiatorDomains: ["youtube.com"] },
+  ]
+};
+
+// Domains known to be suspicious / dangerous
+const KNOWN_SUSPICIOUS_PATTERNS = [
+  /free.*(gift|prize|winner|reward)/i,
+  /you.*won/i,
+  /virus.*detected/i,
+  /your.*computer.*infected/i,
+  /click.*here.*claim/i,
+  /bitcoin.*doubler/i,
+  /phishing/i,
+  /malware/i,
+];
+
+// TLDs that are statistically higher risk
+const RISKY_TLDS = ['.tk', '.ml', '.ga', '.cf', '.gq', '.xyz', '.top', '.click', '.download', '.loan', '.racing', '.review', '.win', '.stream'];
+
+// Domains to never warn about (trusted)
+const TRUSTED_DOMAINS = [
+  'google.com', 'youtube.com', 'github.com', 'wikipedia.org',
+  'amazon.co.jp', 'amazon.com', 'twitter.com', 'x.com',
+  'facebook.com', 'instagram.com', 'linkedin.com', 'microsoft.com',
+  'apple.com', 'yahoo.co.jp', 'yahoo.com', 'rakuten.co.jp',
+  'anthropic.com', 'openai.com', 'mozilla.org', 'cloudflare.com',
+  'line.me', 'naver.com', 'kakao.com', 'mercari.com', 'zozo.jp',
+  'nhk.or.jp', 'asahi.com', 'nikkei.com', 'yomiuri.co.jp',
+];
+
+async function getSettings() {
+  const d = await chrome.storage.local.get('settings');
+  const s = d.settings || DEFAULT_SETTINGS;
+  if (s.categories.cookies === undefined) s.categories.cookies = true;
+  if (s.categories.youtube === undefined) s.categories.youtube = true;
+  if (s.chayaAI === undefined) s.chayaAI = true;
+  if (s.language === undefined) s.language = 'auto';
+  return s;
+}
+
+async function updateNetworkRules(settings) {
+  try {
+    const existing = await chrome.declarativeNetRequest.getDynamicRules();
+    const removeIds = existing.map(r => r.id);
+    const addRules = [];
+
+    if (settings.masterEnabled) {
+      for (const [cat, rules] of Object.entries(NETWORK_RULES)) {
+        if (settings.categories[cat]) {
+          rules.forEach(r => {
+            const rule = {
+              id: r.id,
+              priority: 1,
+              action: { type: 'block' },
+              condition: {
+                urlFilter: r.urlFilter,
+                resourceTypes: ['script','image','xmlhttprequest','sub_frame','media','other']
+              }
+            };
+            if (r.initiatorDomains) rule.condition.initiatorDomains = r.initiatorDomains;
+            addRules.push(rule);
+          });
+        }
+      }
+    }
+
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: removeIds, addRules });
+  } catch (e) {
+    console.error('Chaya AdShield: rule update error', e);
+  }
+}
+
+async function updateStats(count) {
+  const d = await chrome.storage.local.get('stats');
+  const stats = d.stats || {};
+  const today = new Date().toDateString();
+  if (stats.lastDay !== today) { stats.lastDay = today; stats.today = 0; }
+  stats.today = (stats.today || 0) + count;
+  stats.total = (stats.total || 0) + count;
+  await chrome.storage.local.set({ stats });
+}
+
+// ── Chaya AI Safety Check ──────────────────────────────────
+function extractDomain(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch { return ''; }
+}
+
+function isTrustedDomain(domain) {
+  return TRUSTED_DOMAINS.some(d => domain === d || domain.endsWith('.' + d));
+}
+
+function quickSuspicionScore(url) {
+  const domain = extractDomain(url);
+  if (!domain) return 0;
+  if (isTrustedDomain(domain)) return 0;
+
+  let score = 0;
+
+  // Risky TLD
+  if (RISKY_TLDS.some(tld => domain.endsWith(tld))) score += 40;
+
+  // Suspicious URL patterns
+  if (KNOWN_SUSPICIOUS_PATTERNS.some(p => p.test(url))) score += 50;
+
+  // Excessive subdomains
+  if (domain.split('.').length > 4) score += 15;
+
+  // IP address as domain
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(domain)) score += 60;
+
+  // Lookalike domains (common brand names with extra chars)
+  if (/g[o0]{2}gle|paypa1|faceb[o0]{2}k|microsoFt/i.test(domain)) score += 70;
+
+  // Very long domain
+  if (domain.length > 40) score += 20;
+
+  return Math.min(score, 100);
+}
+
+// Cache of AI verdicts to avoid re-checking
+const aiCache = new Map();
+
+async function callChayaAI(url, domain) {
+  const cacheKey = domain;
+  if (aiCache.has(cacheKey)) return aiCache.get(cacheKey);
+
+  try {
+    const response = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-20250514",
+        max_tokens: 200,
+        system: `You are Chaya AI, a website safety classifier. Analyze the given URL/domain and respond ONLY with valid JSON in this exact format, nothing else:
+{"safe": true/false, "score": 0-100, "reason": "brief reason in 10 words or less", "category": "safe|suspicious|dangerous|phishing|malware|scam"}
+score: 0=totally safe, 100=extremely dangerous. Be precise and conservative - only flag genuinely suspicious sites.`,
+        messages: [{ role: "user", content: `Analyze this URL for safety: ${url}` }]
+      })
+    });
+
+    if (!response.ok) throw new Error('API error');
+    const data = await response.json();
+    const text = data.content?.[0]?.text || '';
+    const clean = text.replace(/```json|```/g, '').trim();
+    const result = JSON.parse(clean);
+    aiCache.set(cacheKey, result);
+    return result;
+  } catch (e) {
+    // Fallback to quick score if API fails
+    const score = quickSuspicionScore(url);
+    const result = {
+      safe: score < 40,
+      score,
+      reason: score >= 40 ? "suspicious domain pattern" : "no threats detected",
+      category: score >= 70 ? "dangerous" : score >= 40 ? "suspicious" : "safe"
+    };
+    aiCache.set(cacheKey, result);
+    return result;
+  }
+}
+
+// Navigation interception for Chaya AI
+const pendingNavigations = new Map();
+
+chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
+  if (details.frameId !== 0) return; // Only main frame
+  if (!details.url || details.url.startsWith('chrome') || details.url.startsWith('about')) return;
+
+  const settings = await getSettings();
+  if (!settings.masterEnabled || !settings.chayaAI) return;
+
+  const domain = extractDomain(details.url);
+  if (!domain || isTrustedDomain(domain)) return;
+
+  // Quick pre-check before calling AI
+  const quickScore = quickSuspicionScore(details.url);
+
+  // Only run AI check if score is >= 30 (potential risk)
+  if (quickScore < 30) return;
+
+  // Check if already warned about this domain recently
+  const warned = await chrome.storage.local.get(`warned_${domain}`);
+  if (warned[`warned_${domain}`]) return;
+
+  // Store the pending URL
+  pendingNavigations.set(details.tabId, details.url);
+
+  // Call AI
+  const aiResult = await callChayaAI(details.url, domain);
+
+  if (!aiResult.safe || aiResult.score >= 40) {
+    // Redirect to warning page
+    const warningUrl = chrome.runtime.getURL('warning.html') +
+      `?url=${encodeURIComponent(details.url)}` +
+      `&score=${aiResult.score}` +
+      `&reason=${encodeURIComponent(aiResult.reason)}` +
+      `&category=${encodeURIComponent(aiResult.category)}`;
+
+    chrome.tabs.update(details.tabId, { url: warningUrl });
+  }
+
+  pendingNavigations.delete(details.tabId);
+});
+
+// YouTube: intercept external link navigations from YouTube homepage/recommended
+chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
+  if (details.frameId !== 0) return;
+  const settings = await getSettings();
+  if (!settings.masterEnabled || !settings.categories.youtube) return;
+
+  // Block external navigations from YouTube that are NOT from description/comments
+  // This is handled in content.js via DOM manipulation
+}, { url: [{ hostContains: 'youtube.com' }] });
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === 'GET_SETTINGS') {
+    getSettings().then(settings => sendResponse({ settings }));
+    return true;
+  }
+  if (msg.type === 'UPDATE_RULES') {
+    chrome.storage.local.set({ settings: msg.settings }).then(() => {
+      updateNetworkRules(msg.settings).then(() => {
+        chrome.tabs.query({}, tabs => {
+          tabs.forEach(tab => {
+            chrome.tabs.sendMessage(tab.id, {
+              type: 'SETTINGS_UPDATED', settings: msg.settings
+            }).catch(() => {});
+          });
+        });
+      });
+    });
+  }
+  if (msg.type === 'REPORT_BLOCK') {
+    updateStats(msg.count);
+  }
+  if (msg.type === 'PROCEED_URL') {
+    // User chose to proceed despite warning - mark as warned
+    const domain = extractDomain(msg.url);
+    if (domain) {
+      const key = `warned_${domain}`;
+      chrome.storage.local.set({ [key]: Date.now() });
+      // Clear after 30 minutes
+      setTimeout(() => chrome.storage.local.remove(key), 30 * 60 * 1000);
+    }
+  }
+  if (msg.type === 'AI_CHECK_URL') {
+    callChayaAI(msg.url, extractDomain(msg.url)).then(result => sendResponse(result));
+    return true;
+  }
+});
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const d = await chrome.storage.local.get('settings');
+  if (!d.settings) await chrome.storage.local.set({ settings: DEFAULT_SETTINGS });
+  const settings = d.settings || DEFAULT_SETTINGS;
+  await updateNetworkRules(settings);
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  const settings = await getSettings();
+  await updateNetworkRules(settings);
+});
